@@ -25,6 +25,9 @@ import (
 // traversal.
 const MaxResultWindow = 10000
 
+// awsDNSCacheRefresh is how often the AWS client re-resolves the endpoint, whose addresses change on a blue/green deployment of the domain.
+const awsDNSCacheRefresh = 10 * time.Second
+
 const (
 	// indexNotFoundType is the OpenSearch error type of a request on a missing index.
 	indexNotFoundType = "index_not_found_exception"
@@ -72,15 +75,16 @@ func NewClient(ctx context.Context, cfg opensearch.Config) (*opensearchapi.Clien
 	return opensearchapi.NewClient(opensearchapi.Config{Client: cfg})
 }
 
-// NewAWSClient creates a new OpenSearch client for an AWS hosted engine.
+// NewAWSClient creates a new OpenSearch client for an AWS hosted engine like [NewClient]; it re-resolves the endpoint every 10s instead of the default 60s.
 func NewAWSClient(ctx context.Context, url string, awsCfg aws.Config) (*opensearchapi.Client, error) {
 	signer, err := requestsigner.NewSignerWithService(awsCfg, "es")
 	if err != nil {
 		return nil, err
 	}
 	return NewClient(ctx, opensearch.Config{
-		Addresses: []string{url},
-		Signer:    signer,
+		Addresses:       []string{url},
+		Signer:          signer,
+		DNSCacheRefresh: awsDNSCacheRefresh,
 	})
 }
 
