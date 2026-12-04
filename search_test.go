@@ -2,9 +2,12 @@ package search
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -34,6 +37,8 @@ const (
 	proxyNotFoundBody = `<html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1></body></html>`
 	// forbiddenBody is a 403 of a role without the permission for the request.
 	forbiddenBody = `{"error":{"root_cause":[{"type":"security_exception","reason":"no permissions"}],"type":"security_exception","reason":"no permissions"},"status":403}`
+	// failedShardBody answers a search or scroll start with a failed shard with HTTP 200 and the hits of the other shards.
+	failedShardBody = `{"_scroll_id":"scroll-1","took":1,"timed_out":false,"_shards":{"total":2,"successful":1,"skipped":0,"failed":1,"failures":[{"shard":1,"index":"test-index","node":"node-1","reason":{"type":"query_shard_exception","reason":"failed to create query"}}]},"hits":{"total":{"value":1,"relation":"eq"},"hits":[{"_index":"test-index","_id":"1","_source":{"name":"Doc 1"}}]}}`
 )
 
 // errorResponseCase is one error response of OpenSearch; want is the only specific sentinel the returned error carries, nil for none.
@@ -114,6 +119,21 @@ func TestIndex(t *testing.T) {
 			requireOnlySentinel(t, err, tc.want)
 		})
 	}
+
+	t.Run("an empty id is not sent - should fail", func(t *testing.T) {
+		ctx := t.Context()
+		req := require.New(t)
+
+		sent := false
+		cl := newFakeAPIClient(t, func(*http.Request) (int, string) {
+			sent = true
+			return http.StatusCreated, `{"_index":"test-index","_id":"generated","result":"created"}`
+		})
+
+		err := Index(ctx, cl, "test-index", "", &map[string]any{"name": "Doc 1"})
+		req.Error(err)
+		req.False(sent)
+	})
 }
 
 func TestSearch(t *testing.T) {
@@ -130,6 +150,102 @@ func TestSearch(t *testing.T) {
 			requireOnlySentinel(t, err, tc.want)
 		})
 	}
+}
+
+func TestFailedShard(t *testing.T) {
+	t.Run("a search - should fail", func(t *testing.T) {
+		ctx := t.Context()
+		req := require.New(t)
+
+		_, _, err := Search[map[string]any](ctx, newFakeClient(t, http.StatusOK, failedShardBody), "test-index", Eq[string]{Ident: "name", Value: "Doc 1"}, "", nil)
+		partial, ok := errors.AsType[*opensearchapi.PartialSearchError](err)
+		req.True(ok)
+		req.Equal(1, partial.FailedShards)
+		req.NotErrorIs(err, ErrOpensearchRequestFailed)
+	})
+
+	t.Run("a scroll start clears the scroll it opened - should fail", func(t *testing.T) {
+		ctx := t.Context()
+		req := require.New(t)
+
+		var clearedPath, clearedBody string
+		cl := newFakeAPIClient(t, func(r *http.Request) (int, string) {
+			if r.Method == http.MethodDelete {
+				clearedPath = r.URL.Path
+				b, err := io.ReadAll(r.Body)
+				req.NoError(err)
+				clearedBody = string(b)
+				return http.StatusOK, `{"succeeded":true,"num_freed":3}`
+			}
+			return http.StatusOK, failedShardBody
+		})
+
+		_, err := StartScroll[map[string]any](ctx, cl, "test-index", Eq[string]{Ident: "name", Value: "Doc 1"}, "", 10, time.Minute)
+		_, ok := errors.AsType[*opensearchapi.PartialSearchError](err)
+		req.True(ok)
+		req.NotErrorIs(err, ErrScrollNotFreed)
+		req.Equal("/_search/scroll", clearedPath)
+		req.JSONEq(`{"scroll_id":"scroll-1"}`, clearedBody)
+	})
+
+	t.Run("a failed clear is joined to the error of the scroll start - should fail", func(t *testing.T) {
+		ctx := t.Context()
+		req := require.New(t)
+
+		cl := newFakeAPIClient(t, func(r *http.Request) (int, string) {
+			// OpenSearch answers a clear that freed nothing with HTTP 404
+			if r.Method == http.MethodDelete {
+				return http.StatusNotFound, `{"succeeded":true,"num_freed":0}`
+			}
+			return http.StatusOK, failedShardBody
+		})
+
+		_, err := StartScroll[map[string]any](ctx, cl, "test-index", Eq[string]{Ident: "name", Value: "Doc 1"}, "", 10, time.Minute)
+		_, ok := errors.AsType[*opensearchapi.PartialSearchError](err)
+		req.True(ok)
+		req.ErrorIs(err, ErrOpensearchRequestFailed)
+	})
+}
+
+func TestStartScroll(t *testing.T) {
+	t.Run("a missing index opens no scroll to clear - should fail", func(t *testing.T) {
+		ctx := t.Context()
+		req := require.New(t)
+
+		cleared := false
+		cl := newFakeAPIClient(t, func(r *http.Request) (int, string) {
+			if r.Method == http.MethodDelete {
+				cleared = true
+			}
+			return http.StatusNotFound, missingIndexBody
+		})
+
+		_, err := StartScroll[map[string]any](ctx, cl, "test-index", Eq[string]{Ident: "name", Value: "Doc 1"}, "", 10, time.Minute)
+		req.ErrorIs(err, ErrOpensearchRequestFailed)
+		requireOnlySentinel(t, err, ErrIndexNotFound)
+		req.False(cleared)
+	})
+}
+
+func TestNextScroll(t *testing.T) {
+	ctx := t.Context()
+	req := require.New(t)
+
+	var method, path, body string
+	cl := newFakeAPIClient(t, func(r *http.Request) (int, string) {
+		b, err := io.ReadAll(r.Body)
+		req.NoError(err)
+		method, path, body = r.Method, r.URL.Path, string(b)
+		return http.StatusOK, `{"_scroll_id":"scroll-2","hits":{"total":{"value":0,"relation":"eq"},"hits":[]}}`
+	})
+
+	resp, err := NextScroll[map[string]any](ctx, cl, "scroll-1", time.Minute)
+	req.NoError(err)
+	req.Equal("scroll-2", resp.ScrollID)
+	// the scroll id goes in the body, not in the path where a long one may exceed the URL length limit
+	req.Equal(http.MethodPost, method)
+	req.Equal("/_search/scroll", path)
+	req.JSONEq(`{"scroll_id":"scroll-1"}`, body)
 }
 
 func TestBuildQueryResultWindow(t *testing.T) {

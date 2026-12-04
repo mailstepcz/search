@@ -1,24 +1,22 @@
 package search
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
 	"slices"
 
-	"github.com/opensearch-project/opensearch-go/v4"
-	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 	"github.com/mailstepcz/serr"
 )
 
 const (
-	// aliasKey is the json field and log attribute name for an alias.
+	// aliasKey is the log attribute name for an alias.
 	aliasKey = "alias"
-	// indexKey is the json field and log attribute name for an index.
+	// indexKey is the log attribute name for an index.
 	indexKey = "index"
 	// aliasesNotFoundType is the OpenSearch error type of a remove action whose alias is not on the index.
 	aliasesNotFoundType = "aliases_not_found_exception"
@@ -37,26 +35,13 @@ type Alias struct {
 	Index string
 }
 
-type mapAny map[string]any
-type aliasesBody struct {
-	Actions []mapAny `json:"actions"`
-}
-
 // AliasSet sets alias to the index; it returns [ErrIndexNotFound] for a missing index.
 func AliasSet(ctx context.Context, client *opensearchapi.Client, index, alias string) error {
-	body := aliasesBody{
-		Actions: []mapAny{
-			{"add": mapAny{indexKey: index, aliasKey: alias}},
-		}}
-
-	b, err := json.Marshal(body)
-	if err != nil {
-		return serr.Wrap("json marshalling aliases request", err)
-	}
-
-	aliasesReq := opensearchapi.AliasesReq{}
-	aliasesReq.Body = bytes.NewReader(b)
-	resp, err := client.Aliases(ctx, aliasesReq)
+	resp, err := client.Indices.UpdateAliases(ctx, &opensearchapi.IndicesUpdateAliasesReq{
+		Body: &opensearchapi.IndicesUpdateAliasesBody{Actions: []opensearchapi.IndicesUpdateAliasesAction{
+			{Add: &opensearchapi.IndicesUpdateAliasesAddAction{Index: &index, Alias: &alias}},
+		}},
+	})
 	if err != nil {
 		return serr.Wrap("setting alias", withIndexNotFound(err), serr.String(aliasKey, alias), serr.String(indexKey, index))
 	}
@@ -71,9 +56,9 @@ func AliasSet(ctx context.Context, client *opensearchapi.Client, index, alias st
 // AliasGet returns alias if exists.
 func AliasGet(ctx context.Context, client *opensearchapi.Client, alias string) (*Alias, error) {
 	// the alias is named as the index too, so a role limited to the alias's indices may read it, unlike _cat/aliases
-	resp, err := client.Indices.Alias.Get(ctx, opensearchapi.AliasGetReq{
+	resp, err := client.Indices.GetAlias(ctx, &opensearchapi.IndicesGetAliasReq{
 		Indices: []string{alias},
-		Alias:   []string{alias},
+		Name:    []string{alias},
 	})
 	if err != nil {
 		if resp != nil && resp.Inspect().Response != nil && resp.Inspect().Response.StatusCode == http.StatusNotFound {
@@ -82,7 +67,7 @@ func AliasGet(ctx context.Context, client *opensearchapi.Client, alias string) (
 		return nil, err
 	}
 
-	indices := slices.Sorted(maps.Keys(resp.GetIndices()))
+	indices := slices.Sorted(maps.Keys(resp.Entries))
 	if len(indices) > 1 {
 		return nil, serr.New("unexpected index count for alias", serr.String("aliasName", alias), serr.Any("indices", indices))
 	}
@@ -119,19 +104,13 @@ func AliasSwitch(ctx context.Context, client *opensearchapi.Client, alias, index
 
 // AliasSwitchFrom moves the alias from oldIndex to the new index in one request; it returns [ErrAliasMoved] when the alias is no longer on oldIndex or oldIndex is gone, and [ErrIndexNotFound] when the new index is missing.
 func AliasSwitchFrom(ctx context.Context, client *opensearchapi.Client, alias, oldIndex, index string) error {
-	body := aliasesBody{
-		Actions: []mapAny{
-			{"add": mapAny{indexKey: index, aliasKey: alias}},
+	resp, err := client.Indices.UpdateAliases(ctx, &opensearchapi.IndicesUpdateAliasesReq{
+		Body: &opensearchapi.IndicesUpdateAliasesBody{Actions: []opensearchapi.IndicesUpdateAliasesAction{
+			{Add: &opensearchapi.IndicesUpdateAliasesAddAction{Index: &index, Alias: &alias}},
 			// must_exist fails the whole request instead of only skipping the remove, which would leave the alias on two indices
-			{"remove": mapAny{indexKey: oldIndex, aliasKey: alias, "must_exist": true}},
-		},
-	}
-	b, err := json.Marshal(body)
-	if err != nil {
-		return serr.Wrap("json marshalling aliases request", err)
-	}
-
-	resp, err := client.Aliases(ctx, opensearchapi.AliasesReq{Body: bytes.NewReader(b)})
+			{Remove: &opensearchapi.IndicesUpdateAliasesRemoveAction{Index: &oldIndex, Alias: &alias, MustExist: new(true)}},
+		}},
+	})
 	if err != nil {
 		return serr.Wrap("switching alias", aliasSwitchError(err, oldIndex), serr.String(aliasKey, alias), serr.String(indexKey, index), serr.String("oldIndex", oldIndex))
 	}
