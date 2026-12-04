@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/opensearch-project/opensearch-go/v4"
+	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
 )
 
 // Scroller scrolls over the results.
@@ -14,12 +14,12 @@ type Scroller[T any] struct {
 	err          error
 	total        int
 	returned     int
-	cl           *opensearch.Client
+	cl           *opensearchapi.Client
 	scrollWindow time.Duration
 	isClosed     bool
 }
 
-func newScroller[T any](response *ScrollResponse[T], cl *opensearch.Client, scrollWindow time.Duration) *Scroller[T] {
+func newScroller[T any](response *ScrollResponse[T], cl *opensearchapi.Client, scrollWindow time.Duration) *Scroller[T] {
 	return &Scroller[T]{
 		docs:         response.Docs,
 		scrollID:     response.ScrollID,

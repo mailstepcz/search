@@ -59,38 +59,39 @@ var (
 )
 
 // NewClient creates a new OpenSearch client.
-func NewClient(ctx context.Context, cfg opensearch.Config) (*opensearch.Client, error) {
-	cl, err := opensearch.NewClient(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return cl, nil
+func NewClient(ctx context.Context, cfg opensearch.Config) (*opensearchapi.Client, error) {
+	return opensearchapi.NewClient(opensearchapi.Config{Client: cfg})
 }
 
 // NewAWSClient creates a new OpenSearch client for an AWS hosted engine.
-func NewAWSClient(ctx context.Context, url string, awsCfg aws.Config) (*opensearch.Client, error) {
+func NewAWSClient(ctx context.Context, url string, awsCfg aws.Config) (*opensearchapi.Client, error) {
 	signer, err := requestsigner.NewSignerWithService(awsCfg, "es")
 	if err != nil {
 		return nil, err
 	}
-	return opensearch.NewClient(opensearch.Config{
+	return NewClient(ctx, opensearch.Config{
 		Addresses: []string{url},
 		Signer:    signer,
 	})
 }
 
 // Index indexes a document; it returns [ErrDocumentHasNewerVersion] for a version conflict and [ErrIndexNotFound] for a missing index that auto-create does not create.
-func Index[T any](ctx context.Context, cl *opensearch.Client, index, id string, doc *T, params ...IndexParam) error {
+func Index[T any](ctx context.Context, cl *opensearchapi.Client, index, id string, doc *T, params ...IndexParam) error {
 	return indexDoc(ctx, cl, index, id, doc, params...)
 }
 
 // IndexWithRefresh indexes a document with refresh = true parameter; it returns [ErrDocumentHasNewerVersion] for a version conflict and [ErrIndexNotFound] for a missing index that auto-create does not create.
 // https://opensearch.org/docs/latest/api-reference/document-apis/index-document/#query-parameters
-func IndexWithRefresh[T any](ctx context.Context, cl *opensearch.Client, index, id string, doc *T, params ...IndexParam) error {
+func IndexWithRefresh[T any](ctx context.Context, cl *opensearchapi.Client, index, id string, doc *T, params ...IndexParam) error {
 	return indexDoc(ctx, cl, index, id, doc, append(params, WithIndexParamRefresh(RefreshTypeTrue))...)
 }
 
-func indexDoc[T any](ctx context.Context, cl *opensearch.Client, index, id string, doc *T, params ...IndexParam) error {
+func indexDoc[T any](ctx context.Context, cl *opensearchapi.Client, index, id string, doc *T, params ...IndexParam) error {
+	// opensearch-go indexes a document without an id under a generated one
+	if id == "" {
+		return serr.New("unable to index document without id", serr.String("index", index))
+	}
+
 	b, err := json.Marshal(doc)
 	if err != nil {
 		return err
@@ -117,21 +118,15 @@ func indexDoc[T any](ctx context.Context, cl *opensearch.Client, index, id strin
 		req.Params = indexParams
 	}
 
-	resp, err := opensearch.Do(ctx, cl, http.MethodPut, req, new(opensearch.NoBody))
+	resp, err := cl.Index(ctx, req)
 	if err != nil {
-		return err
-	}
-	if resp.IsError() {
-		if resp.StatusCode == http.StatusConflict {
-			return errors.Join(ErrDocumentHasNewerVersion, osError(resp))
-		}
-		return osError(resp)
+		return writeError(resp.Inspect(), err)
 	}
 	return nil
 }
 
 // Update updates a document; it returns [ErrDocumentNotFound] for a missing document, [ErrIndexNotFound] for a missing index that auto-create does not create, and [ErrDocumentHasNewerVersion] for a version conflict.
-func Update[T any](ctx context.Context, cl *opensearch.Client, index, id string, doc *T, opts ...UpdateOption) error {
+func Update[T any](ctx context.Context, cl *opensearchapi.Client, index, id string, doc *T, opts ...UpdateOption) error {
 	b, err := json.Marshal(doc)
 	if err != nil {
 		return err
@@ -151,7 +146,7 @@ func Update[T any](ctx context.Context, cl *opensearch.Client, index, id string,
 
 // UpdateWithRefresh updates a document with refresh = true parameter; it returns [ErrDocumentNotFound] for a missing document, [ErrIndexNotFound] for a missing index that auto-create does not create, and [ErrDocumentHasNewerVersion] for a version conflict.
 // https://opensearch.org/docs/latest/api-reference/document-apis/update-document/#query-parameters
-func UpdateWithRefresh[T any](ctx context.Context, cl *opensearch.Client, index, id string, doc *T) error {
+func UpdateWithRefresh[T any](ctx context.Context, cl *opensearchapi.Client, index, id string, doc *T) error {
 	b, err := json.Marshal(doc)
 	if err != nil {
 		return err
@@ -160,7 +155,7 @@ func UpdateWithRefresh[T any](ctx context.Context, cl *opensearch.Client, index,
 }
 
 // UpdatePartial updates only specified fields on document; it returns [ErrDocumentNotFound] for a missing document, [ErrIndexNotFound] for a missing index that auto-create does not create, and [ErrDocumentHasNewerVersion] for a version conflict.
-func UpdatePartial(ctx context.Context, cl *opensearch.Client, index, id string, partialDoc map[string]any) error {
+func UpdatePartial(ctx context.Context, cl *opensearchapi.Client, index, id string, partialDoc map[string]any) error {
 	payload := map[string]any{
 		"doc": partialDoc,
 	}
@@ -174,7 +169,7 @@ func UpdatePartial(ctx context.Context, cl *opensearch.Client, index, id string,
 
 // UpdatePartialWithRefresh updates only specified fields on document with refresh = true parameter; it returns [ErrDocumentNotFound] for a missing document, [ErrIndexNotFound] for a missing index that auto-create does not create, and [ErrDocumentHasNewerVersion] for a version conflict.
 // https://opensearch.org/docs/latest/api-reference/document-apis/update-document/#query-parameters
-func UpdatePartialWithRefresh(ctx context.Context, cl *opensearch.Client, index, id string, partialDoc map[string]any) error {
+func UpdatePartialWithRefresh(ctx context.Context, cl *opensearchapi.Client, index, id string, partialDoc map[string]any) error {
 	payload := map[string]any{
 		"doc": partialDoc,
 	}
@@ -186,7 +181,7 @@ func UpdatePartialWithRefresh(ctx context.Context, cl *opensearch.Client, index,
 	return updateDoc(ctx, cl, index, id, b, &opensearchapi.UpdateParams{Refresh: string(RefreshTypeTrue)})
 }
 
-func updateDoc(ctx context.Context, cl *opensearch.Client, index, id string, b []byte, params *opensearchapi.UpdateParams) error {
+func updateDoc(ctx context.Context, cl *opensearchapi.Client, index, id string, b []byte, params *opensearchapi.UpdateParams) error {
 	req := opensearchapi.UpdateReq{
 		Index:      index,
 		DocumentID: id,
@@ -197,31 +192,25 @@ func updateDoc(ctx context.Context, cl *opensearch.Client, index, id string, b [
 		req.Params = *params
 	}
 
-	resp, err := opensearch.Do(ctx, cl, http.MethodPost, req, new(opensearch.NoBody))
+	resp, err := cl.Update(ctx, req)
 	if err != nil {
-		return err
-	}
-	if resp.IsError() {
-		if resp.StatusCode == http.StatusConflict {
-			return errors.Join(ErrDocumentHasNewerVersion, osError(resp))
-		}
-		return osError(resp)
+		return writeError(resp.Inspect(), err)
 	}
 	return nil
 }
 
 // Delete deletes a document; it returns [ErrDocumentNotFound] when the document does not exist and [ErrIndexNotFound] when its index does not.
-func Delete(ctx context.Context, cl *opensearch.Client, index, id string) error {
+func Delete(ctx context.Context, cl *opensearchapi.Client, index, id string) error {
 	return deleteDoc(ctx, cl, index, id, nil)
 }
 
 // DeleteWithRefresh deletes a document with refresh = true parameter; it returns [ErrDocumentNotFound] when the document does not exist and [ErrIndexNotFound] when its index does not.
 // https://opensearch.org/docs/latest/api-reference/document-apis/delete-document/#query-parameters
-func DeleteWithRefresh(ctx context.Context, cl *opensearch.Client, index, id string) error {
+func DeleteWithRefresh(ctx context.Context, cl *opensearchapi.Client, index, id string) error {
 	return deleteDoc(ctx, cl, index, id, &opensearchapi.DocumentDeleteParams{Refresh: string(RefreshTypeTrue)})
 }
 
-func deleteDoc(ctx context.Context, cl *opensearch.Client, index, id string, params *opensearchapi.DocumentDeleteParams) error {
+func deleteDoc(ctx context.Context, cl *opensearchapi.Client, index, id string, params *opensearchapi.DocumentDeleteParams) error {
 	req := opensearchapi.DocumentDeleteReq{
 		Index:      index,
 		DocumentID: id,
@@ -231,29 +220,21 @@ func deleteDoc(ctx context.Context, cl *opensearch.Client, index, id string, par
 		req.Params = *params
 	}
 
-	resp, err := opensearch.Do(ctx, cl, http.MethodDelete, req, new(opensearch.NoBody))
+	resp, err := cl.Document.Delete(ctx, req)
 	if err != nil {
-		return err
-	}
-	if resp.IsError() {
-		return osError(resp)
+		return requestError(resp.Inspect(), err)
 	}
 	return nil
 }
 
 // Get gets a document; it returns [ErrDocumentNotFound] when the document does not exist and [ErrIndexNotFound] when its index does not.
-func Get[T any](ctx context.Context, cl *opensearch.Client, index, id string) (*T, error) {
-	req := opensearchapi.DocumentGetReq{
+func Get[T any](ctx context.Context, cl *opensearchapi.Client, index, id string) (*T, error) {
+	sresp, err := cl.Document.Get(ctx, opensearchapi.DocumentGetReq{
 		Index:      index,
 		DocumentID: id,
-	}
-	var sresp opensearchapi.DocumentGetResp
-	resp, err := opensearch.Do(ctx, cl, http.MethodGet, req, &sresp)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if resp.IsError() {
-		return nil, osError(resp)
+		return nil, requestError(sresp.Inspect(), err)
 	}
 	if !sresp.Found {
 		return nil, ErrDocumentNotFound
@@ -268,7 +249,7 @@ func Get[T any](ctx context.Context, cl *opensearch.Client, index, id string) (*
 // Search searches for documents.
 // The orderBy argument is the column by which to order the results. A hyphen at its beginning signifies descending order.
 // It returns [ErrIndexNotFound] for a missing index.
-func Search[T any](ctx context.Context, cl *opensearch.Client, index string, expr Expr, orderBy string, pag *Pagination) ([]IDedDocument[T], int, error) {
+func Search[T any](ctx context.Context, cl *opensearchapi.Client, index string, expr Expr, orderBy string, pag *Pagination) ([]IDedDocument[T], int, error) {
 	query, err := buildQuery(expr, orderBy, pag)
 	if err != nil {
 		return nil, 0, err
@@ -279,19 +260,13 @@ func Search[T any](ctx context.Context, cl *opensearch.Client, index string, exp
 		return nil, 0, err
 	}
 
-	content := bytes.NewReader(b)
-	req := opensearchapi.SearchReq{
+	osResp, err := cl.Search(ctx, &opensearchapi.SearchReq{
 		Indices: []string{index},
-		Body:    content,
+		Body:    bytes.NewReader(b),
 		Params:  opensearchapi.SearchParams{},
-	}
-	var osResp opensearchapi.SearchResp
-	resp, err := opensearch.Do(ctx, cl, http.MethodPost, req, &osResp)
+	})
 	if err != nil {
-		return nil, 0, err
-	}
-	if resp.IsError() {
-		return nil, 0, osError(resp)
+		return nil, 0, requestError(osResp.Inspect(), err)
 	}
 
 	total := osResp.Hits.Total.Value
@@ -305,7 +280,7 @@ func Search[T any](ctx context.Context, cl *opensearch.Client, index string, exp
 }
 
 // Scroll starts new scroll on given index; it returns [ErrIndexNotFound] for a missing index.
-func Scroll[T any](ctx context.Context, cl *opensearch.Client, index string, expr Expr, orderBy string, size int, scrollWindow time.Duration) (*Scroller[T], error) {
+func Scroll[T any](ctx context.Context, cl *opensearchapi.Client, index string, expr Expr, orderBy string, size int, scrollWindow time.Duration) (*Scroller[T], error) {
 	res, err := StartScroll[T](ctx, cl, index, expr, orderBy, size, scrollWindow)
 	if err != nil {
 		return nil, err
@@ -317,7 +292,7 @@ func Scroll[T any](ctx context.Context, cl *opensearch.Client, index string, exp
 // Scroll is stable, and will be stable for given [ScrollWindow].
 // When scroll is completed [StopScroll] to free up resources otherwise resources.
 // It returns [ErrIndexNotFound] for a missing index.
-func StartScroll[T any](ctx context.Context, cl *opensearch.Client, index string, expr Expr, orderBy string, size int, scrollWindow time.Duration) (*ScrollResponse[T], error) {
+func StartScroll[T any](ctx context.Context, cl *opensearchapi.Client, index string, expr Expr, orderBy string, size int, scrollWindow time.Duration) (*ScrollResponse[T], error) {
 	query, err := buildQuery(expr, orderBy, nil)
 	if err != nil {
 		return nil, err
@@ -330,22 +305,15 @@ func StartScroll[T any](ctx context.Context, cl *opensearch.Client, index string
 		return nil, err
 	}
 
-	content := bytes.NewReader(b)
-	req := opensearchapi.SearchReq{
+	osResponse, err := cl.Search(ctx, &opensearchapi.SearchReq{
 		Indices: []string{index},
-		Body:    content,
+		Body:    bytes.NewReader(b),
 		Params: opensearchapi.SearchParams{
 			Scroll: scrollWindow,
 		},
-	}
-	var osResponse opensearchapi.SearchResp
-	resp, err := opensearch.Do(ctx, cl, http.MethodPost, req, &osResponse)
+	})
 	if err != nil {
-		return nil, err
-	}
-
-	if resp.IsError() {
-		return nil, osError(resp)
+		return nil, requestError(osResponse.Inspect(), err)
 	}
 
 	if osResponse.ScrollID == nil {
@@ -368,19 +336,15 @@ func StartScroll[T any](ctx context.Context, cl *opensearch.Client, index string
 
 // NextScroll returns next batch of results. New scroll id can be returned.
 // When scroll is completed [StopScroll] to free up resources otherwise resources.
-func NextScroll[T any](ctx context.Context, cl *opensearch.Client, scrollID string, scrollWindow time.Duration) (*ScrollResponse[T], error) {
-	var osResponse opensearchapi.ScrollGetResp
-	resp, err := opensearch.Do(ctx, cl, http.MethodPost, opensearchapi.ScrollGetReq{
+func NextScroll[T any](ctx context.Context, cl *opensearchapi.Client, scrollID string, scrollWindow time.Duration) (*ScrollResponse[T], error) {
+	osResponse, err := cl.Scroll.Get(ctx, opensearchapi.ScrollGetReq{
 		ScrollID: scrollID,
 		Params: opensearchapi.ScrollGetParams{
 			Scroll: scrollWindow,
 		},
-	}, &osResponse)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if resp.IsError() {
-		return nil, osError(resp)
+		return nil, requestError(osResponse.Inspect(), err)
 	}
 
 	if osResponse.ScrollID == nil {
@@ -403,16 +367,12 @@ func NextScroll[T any](ctx context.Context, cl *opensearch.Client, scrollID stri
 }
 
 // StopScroll frees up resources tied up to given scroll.
-func StopScroll(ctx context.Context, cl *opensearch.Client, scrollID string) error {
-	var osResponse opensearchapi.ScrollDeleteResp
-	resp, err := opensearch.Do(ctx, cl, http.MethodDelete, opensearchapi.ScrollDeleteReq{
+func StopScroll(ctx context.Context, cl *opensearchapi.Client, scrollID string) error {
+	osResponse, err := cl.Scroll.Delete(ctx, opensearchapi.ScrollDeleteReq{
 		ScrollIDs: []string{scrollID},
-	}, &osResponse)
+	})
 	if err != nil {
-		return err
-	}
-	if resp.IsError() {
-		return osError(resp)
+		return requestError(osResponse.Inspect(), err)
 	}
 
 	if !osResponse.Succeeded {
@@ -424,6 +384,22 @@ func StopScroll(ctx context.Context, cl *opensearch.Client, scrollID string) err
 	}
 
 	return nil
+}
+
+// requestError returns [osError] of a request OpenSearch answered with an error status and err of any other failed request, e.g. a transport or partial-failure error.
+func requestError(insp opensearchapi.Inspect, err error) error {
+	if insp.Response != nil && insp.Response.IsError() {
+		return osError(insp.Response)
+	}
+	return err
+}
+
+// writeError is [requestError] of an index or update request; it adds [ErrDocumentHasNewerVersion] to a version conflict.
+func writeError(insp opensearchapi.Inspect, err error) error {
+	if insp.Response != nil && insp.Response.StatusCode == http.StatusConflict {
+		return errors.Join(ErrDocumentHasNewerVersion, osError(insp.Response))
+	}
+	return requestError(insp, err)
 }
 
 func osError(resp *opensearch.Response) error {

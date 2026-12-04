@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/opensearch-project/opensearch-go/v4"
+	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -153,10 +154,10 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
-func newFakeClient(t *testing.T, statusCode int, body string) *opensearch.Client {
+func newFakeClient(t *testing.T, statusCode int, body string) *opensearchapi.Client {
 	t.Helper()
 
-	cl, err := opensearch.NewClient(opensearch.Config{
+	cl, err := NewClient(t.Context(), opensearch.Config{
 		Addresses: []string{"http://localhost:9200"},
 		Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 			return &http.Response{

@@ -114,6 +114,20 @@ func TestIndex(t *testing.T) {
 			requireOnlySentinel(t, err, tc.want)
 		})
 	}
+	t.Run("an empty id is not sent - should fail", func(t *testing.T) {
+		ctx := t.Context()
+		req := require.New(t)
+
+		sent := false
+		cl := newFakeAPIClient(t, func(*http.Request) (int, string) {
+			sent = true
+			return http.StatusCreated, `{"_index":"test-index","_id":"generated","result":"created"}`
+		})
+
+		err := Index(ctx, cl, "test-index", "", &map[string]any{"name": "Doc 1"})
+		req.Error(err)
+		req.False(sent)
+	})
 }
 
 func TestSearch(t *testing.T) {
