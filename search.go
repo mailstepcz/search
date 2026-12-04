@@ -353,7 +353,8 @@ func StopScroll(ctx context.Context, cl *opensearchapi.Client, scrollID string) 
 		return serr.Wrap("", ErrScrollDeleteFailed, serr.String("scrollID", scrollID))
 	}
 
-	if osResponse.NumFreed != 1 {
+	// a scroll holds a search context on every shard, num_freed counts them
+	if osResponse.NumFreed == 0 {
 		return serr.Wrap("", ErrScrollNotFreed, serr.String("scrollID", scrollID))
 	}
 

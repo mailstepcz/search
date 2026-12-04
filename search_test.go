@@ -172,7 +172,7 @@ func TestFailedShard(t *testing.T) {
 		cl := newFakeAPIClient(t, func(r *http.Request) (int, string) {
 			if r.Method == http.MethodDelete {
 				clearedPath = r.URL.Path
-				return http.StatusOK, `{"succeeded":true,"num_freed":1}`
+				return http.StatusOK, `{"succeeded":true,"num_freed":3}`
 			}
 			return http.StatusOK, failedShardBody
 		})
@@ -180,6 +180,7 @@ func TestFailedShard(t *testing.T) {
 		_, err := StartScroll[map[string]any](ctx, cl, "test-index", Eq[string]{Ident: "name", Value: "Doc 1"}, "", 10, time.Minute)
 		_, ok := errors.AsType[*opensearchapi.PartialSearchError](err)
 		req.True(ok)
+		req.NotErrorIs(err, ErrScrollNotFreed)
 		req.Equal("/_search/scroll/scroll-1", clearedPath)
 	})
 
