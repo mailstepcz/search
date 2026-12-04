@@ -154,7 +154,7 @@ func Update[T any](ctx context.Context, cl *opensearchapi.Client, index, id stri
 		}
 	}
 
-	return updateDoc(ctx, cl, index, id, b, params)
+	return updateDoc(ctx, cl, opensearchapi.UpdateReq{Index: index, ID: id, BodyReader: bytes.NewReader(b), Params: params})
 }
 
 // UpdateWithRefresh updates a document with refresh = true parameter; it returns [ErrDocumentNotFound] for a missing document, [ErrIndexNotFound] for a missing index that auto-create does not create, and [ErrDocumentHasNewerVersion] for a version conflict.
@@ -164,43 +164,30 @@ func UpdateWithRefresh[T any](ctx context.Context, cl *opensearchapi.Client, ind
 	if err != nil {
 		return err
 	}
-	return updateDoc(ctx, cl, index, id, b, &opensearchapi.UpdateParams{Refresh: string(RefreshTypeTrue)})
+	return updateDoc(ctx, cl, opensearchapi.UpdateReq{Index: index, ID: id, BodyReader: bytes.NewReader(b), Params: &opensearchapi.UpdateParams{Refresh: string(RefreshTypeTrue)}})
 }
 
 // UpdatePartial updates only specified fields on document; it returns [ErrDocumentNotFound] for a missing document, [ErrIndexNotFound] for a missing index that auto-create does not create, and [ErrDocumentHasNewerVersion] for a version conflict.
 func UpdatePartial(ctx context.Context, cl *opensearchapi.Client, index, id string, partialDoc map[string]any) error {
-	payload := map[string]any{
-		"doc": partialDoc,
-	}
-
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return err
-	}
-	return updateDoc(ctx, cl, index, id, b, nil)
+	return updatePartialDoc(ctx, cl, index, id, partialDoc, nil)
 }
 
 // UpdatePartialWithRefresh updates only specified fields on document with refresh = true parameter; it returns [ErrDocumentNotFound] for a missing document, [ErrIndexNotFound] for a missing index that auto-create does not create, and [ErrDocumentHasNewerVersion] for a version conflict.
 // https://opensearch.org/docs/latest/api-reference/document-apis/update-document/#query-parameters
 func UpdatePartialWithRefresh(ctx context.Context, cl *opensearchapi.Client, index, id string, partialDoc map[string]any) error {
-	payload := map[string]any{
-		"doc": partialDoc,
-	}
+	return updatePartialDoc(ctx, cl, index, id, partialDoc, &opensearchapi.UpdateParams{Refresh: string(RefreshTypeTrue)})
+}
 
-	b, err := json.Marshal(payload)
+func updatePartialDoc(ctx context.Context, cl *opensearchapi.Client, index, id string, partialDoc map[string]any, params *opensearchapi.UpdateParams) error {
+	b, err := json.Marshal(partialDoc)
 	if err != nil {
 		return err
 	}
-	return updateDoc(ctx, cl, index, id, b, &opensearchapi.UpdateParams{Refresh: string(RefreshTypeTrue)})
+	return updateDoc(ctx, cl, opensearchapi.UpdateReq{Index: index, ID: id, Body: &opensearchapi.UpdateBody{Doc: b}, Params: params})
 }
 
-func updateDoc(ctx context.Context, cl *opensearchapi.Client, index, id string, b []byte, params *opensearchapi.UpdateParams) error {
-	resp, err := cl.Update(ctx, opensearchapi.UpdateReq{
-		Index:      index,
-		ID:         id,
-		BodyReader: bytes.NewReader(b),
-		Params:     params,
-	})
+func updateDoc(ctx context.Context, cl *opensearchapi.Client, req opensearchapi.UpdateReq) error {
+	resp, err := cl.Update(ctx, req)
 	if err != nil {
 		return writeError(resp.Inspect(), err)
 	}
@@ -347,7 +334,8 @@ func NextScroll[T any](ctx context.Context, cl *opensearchapi.Client, scrollID s
 // StopScroll frees up resources tied up to given scroll.
 func StopScroll(ctx context.Context, cl *opensearchapi.Client, scrollID string) error {
 	osResponse, err := cl.Scroll.Delete(ctx, &opensearchapi.ClearScrollReq{
-		ScrollID: []string{scrollID},
+		// a long scroll id in the path may exceed the URL length limit
+		Body: &opensearchapi.ClearScrollBody{ScrollID: new(opensearchapi.NewScrollIDsFromString(scrollID))},
 	})
 	if err != nil {
 		return requestError(osResponse.Inspect(), err)

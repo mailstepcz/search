@@ -168,10 +168,13 @@ func TestFailedShard(t *testing.T) {
 		ctx := t.Context()
 		req := require.New(t)
 
-		var clearedPath string
+		var clearedPath, clearedBody string
 		cl := newFakeAPIClient(t, func(r *http.Request) (int, string) {
 			if r.Method == http.MethodDelete {
 				clearedPath = r.URL.Path
+				b, err := io.ReadAll(r.Body)
+				req.NoError(err)
+				clearedBody = string(b)
 				return http.StatusOK, `{"succeeded":true,"num_freed":3}`
 			}
 			return http.StatusOK, failedShardBody
@@ -181,7 +184,8 @@ func TestFailedShard(t *testing.T) {
 		_, ok := errors.AsType[*opensearchapi.PartialSearchError](err)
 		req.True(ok)
 		req.NotErrorIs(err, ErrScrollNotFreed)
-		req.Equal("/_search/scroll/scroll-1", clearedPath)
+		req.Equal("/_search/scroll", clearedPath)
+		req.JSONEq(`{"scroll_id":"scroll-1"}`, clearedBody)
 	})
 
 	t.Run("a failed clear is joined to the error of the scroll start - should fail", func(t *testing.T) {
