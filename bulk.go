@@ -8,7 +8,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 	"github.com/mailstepcz/serr"
 )
@@ -80,15 +80,10 @@ func bulk[T any](ctx context.Context, cl *opensearchapi.Client, ops []BulkOperat
 		return nil, err
 	}
 
-	req := opensearchapi.BulkReq{
-		Body: &buf,
-	}
-
-	if params != nil {
-		req.Params = *params
-	}
-
-	resp, err := cl.Bulk(ctx, req)
+	resp, err := cl.Bulk(ctx, opensearchapi.BulkReq{
+		Body:   &buf,
+		Params: params,
+	})
 	// read from the response, the client's partial-failure error mask may hide the item failures
 	if partial := resp.BulkItemFailures(); partial != nil {
 		return buildBulkResult(partial), nil
@@ -105,7 +100,7 @@ func buildBulkResult(partial *opensearchapi.PartialBulkError) *BulkResult {
 	for _, item := range partial.FailedItems {
 		var errType, reason string
 		if item.Error != nil {
-			errType, reason = item.Error.Type, item.Error.Reason
+			errType, reason = item.Error.Type, stringValue(item.Error.Reason)
 		}
 
 		sentinel := ErrBulkItemError
@@ -119,7 +114,7 @@ func buildBulkResult(partial *opensearchapi.PartialBulkError) *BulkResult {
 		}
 
 		result.Items = append(result.Items, BulkItemResult{
-			ID: item.ID,
+			ID: stringValue(item.ID),
 			Error: serr.Wrap("bulk item failed", sentinel,
 				serr.String("index", item.Index),
 				serr.String("errorType", errType),

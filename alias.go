@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"slices"
 
-	"github.com/opensearch-project/opensearch-go/v4"
-	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 	"github.com/mailstepcz/serr"
 )
@@ -54,9 +54,7 @@ func AliasSet(ctx context.Context, client *opensearchapi.Client, index, alias st
 		return serr.Wrap("json marshalling aliases request", err)
 	}
 
-	aliasesReq := opensearchapi.AliasesReq{}
-	aliasesReq.Body = bytes.NewReader(b)
-	resp, err := client.Aliases(ctx, aliasesReq)
+	resp, err := client.Indices.UpdateAliases(ctx, &opensearchapi.IndicesUpdateAliasesReq{BodyReader: bytes.NewReader(b)})
 	if err != nil {
 		return serr.Wrap("setting alias", withIndexNotFound(err), serr.String(aliasKey, alias), serr.String(indexKey, index))
 	}
@@ -71,9 +69,9 @@ func AliasSet(ctx context.Context, client *opensearchapi.Client, index, alias st
 // AliasGet returns alias if exists.
 func AliasGet(ctx context.Context, client *opensearchapi.Client, alias string) (*Alias, error) {
 	// the alias is named as the index too, so a role limited to the alias's indices may read it, unlike _cat/aliases
-	resp, err := client.Indices.Alias.Get(ctx, opensearchapi.AliasGetReq{
+	resp, err := client.Indices.GetAlias(ctx, &opensearchapi.IndicesGetAliasReq{
 		Indices: []string{alias},
-		Alias:   []string{alias},
+		Name:    []string{alias},
 	})
 	if err != nil {
 		if resp != nil && resp.Inspect().Response != nil && resp.Inspect().Response.StatusCode == http.StatusNotFound {
@@ -82,7 +80,7 @@ func AliasGet(ctx context.Context, client *opensearchapi.Client, alias string) (
 		return nil, err
 	}
 
-	indices := slices.Sorted(maps.Keys(resp.GetIndices()))
+	indices := slices.Sorted(maps.Keys(resp.Entries))
 	if len(indices) > 1 {
 		return nil, serr.New("unexpected index count for alias", serr.String("aliasName", alias), serr.Any("indices", indices))
 	}
@@ -131,7 +129,7 @@ func AliasSwitchFrom(ctx context.Context, client *opensearchapi.Client, alias, o
 		return serr.Wrap("json marshalling aliases request", err)
 	}
 
-	resp, err := client.Aliases(ctx, opensearchapi.AliasesReq{Body: bytes.NewReader(b)})
+	resp, err := client.Indices.UpdateAliases(ctx, &opensearchapi.IndicesUpdateAliasesReq{BodyReader: bytes.NewReader(b)})
 	if err != nil {
 		return serr.Wrap("switching alias", aliasSwitchError(err, oldIndex), serr.String(aliasKey, alias), serr.String(indexKey, index), serr.String("oldIndex", oldIndex))
 	}

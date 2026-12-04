@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 )
 
 // Scroller scrolls over the results.

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/opensearch-project/opensearch-go/v4"
-	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -211,21 +211,26 @@ func TestAliasSet(t *testing.T) {
 	})
 }
 
+// healthCheckBody answers the health checks of the client.
+const healthCheckBody = `{"name":"node-1","cluster_name":"test","version":{"number":"3.7.0","distribution":"opensearch"}}`
+
 func newFakeAPIClient(t *testing.T, respond func(r *http.Request) (int, string)) *opensearchapi.Client {
 	t.Helper()
 
-	cl, err := opensearchapi.NewClient(opensearchapi.Config{
-		Client: opensearch.Config{
-			Addresses: []string{"http://localhost:9200"},
-			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-				statusCode, body := respond(r)
-				return &http.Response{
-					StatusCode: statusCode,
-					Header:     make(http.Header),
-					Body:       io.NopCloser(strings.NewReader(body)),
-				}, nil
-			}),
-		},
+	cl, err := NewClient(t.Context(), opensearch.Config{
+		Addresses: []string{"http://localhost:9200"},
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			statusCode, body := http.StatusOK, healthCheckBody
+			// the client checks the node on its own with GET / and GET /_cluster/health
+			if r.URL.Path != "/" && r.URL.Path != "/_cluster/health" {
+				statusCode, body = respond(r)
+			}
+			return &http.Response{
+				StatusCode: statusCode,
+				Header:     make(http.Header),
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}, nil
+		}),
 	})
 	require.NoError(t, err)
 	return cl

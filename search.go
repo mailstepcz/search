@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/opensearch-project/opensearch-go/v4"
-	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
-	requestsigner "github.com/opensearch-project/opensearch-go/v4/signer/awsv2"
+	"github.com/opensearch-project/opensearch-go/v5"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
+	requestsigner "github.com/opensearch-project/opensearch-go/v5/signer/awsv2"
 
 	"github.com/mailstepcz/pointer"
 	"github.com/mailstepcz/serr"
@@ -35,7 +35,7 @@ const (
 )
 
 var (
-	// ErrOpensearchRequestFailed is part of every error OpenSearch answers a document or search request with; match [ErrDocumentNotFound], [ErrIndexNotFound] and [ErrDocumentHasNewerVersion] before it.
+	// ErrOpensearchRequestFailed is part of every error status OpenSearch answers a document or search request with; match [ErrDocumentNotFound], [ErrIndexNotFound] and [ErrDocumentHasNewerVersion] before it.
 	ErrOpensearchRequestFailed = errors.New("OpenSearch error")
 	// ErrResultWindowExceeded signifies that the requested pagination window
 	// (from + size) exceeds MaxResultWindow and cannot be served by a regular search.
@@ -58,8 +58,17 @@ var (
 	ErrScrollNotDefined = errors.New("OpenSearch scrollID is not defined")
 )
 
-// NewClient creates a new OpenSearch client.
+// NewClient creates a new OpenSearch client that sends every request to the configured addresses; unless cfg sets them, it turns off the node discovery and node stats polling of opensearch-go.
 func NewClient(ctx context.Context, cfg opensearch.Config) (*opensearchapi.Client, error) {
+	if cfg.DiscoverNodesOnStart == nil {
+		cfg.DiscoverNodesOnStart = new(false)
+	}
+	if cfg.DiscoverNodesInterval == 0 {
+		cfg.DiscoverNodesInterval = -1
+	}
+	if cfg.NodeStatsInterval == 0 {
+		cfg.NodeStatsInterval = -1
+	}
 	return opensearchapi.NewClient(opensearchapi.Config{Client: cfg})
 }
 
@@ -98,9 +107,9 @@ func indexDoc[T any](ctx context.Context, cl *opensearchapi.Client, index, id st
 	}
 
 	req := opensearchapi.IndexReq{
-		Index:      index,
-		DocumentID: id,
-		Body:       bytes.NewReader(b),
+		Index: index,
+		ID:    id,
+		Body:  bytes.NewReader(b),
 	}
 
 	if d, ok := any(doc).(VersionedDocument); ok {
@@ -115,10 +124,10 @@ func indexDoc[T any](ctx context.Context, cl *opensearchapi.Client, index, id st
 		for _, param := range params {
 			param(&indexParams)
 		}
-		req.Params = indexParams
+		req.Params = &indexParams
 	}
 
-	resp, err := cl.Index(ctx, req)
+	resp, err := cl.Document.Index(ctx, req)
 	if err != nil {
 		return writeError(resp.Inspect(), err)
 	}
@@ -182,17 +191,12 @@ func UpdatePartialWithRefresh(ctx context.Context, cl *opensearchapi.Client, ind
 }
 
 func updateDoc(ctx context.Context, cl *opensearchapi.Client, index, id string, b []byte, params *opensearchapi.UpdateParams) error {
-	req := opensearchapi.UpdateReq{
+	resp, err := cl.Update(ctx, opensearchapi.UpdateReq{
 		Index:      index,
-		DocumentID: id,
-		Body:       bytes.NewReader(b),
-	}
-
-	if params != nil {
-		req.Params = *params
-	}
-
-	resp, err := cl.Update(ctx, req)
+		ID:         id,
+		BodyReader: bytes.NewReader(b),
+		Params:     params,
+	})
 	if err != nil {
 		return writeError(resp.Inspect(), err)
 	}
@@ -207,20 +211,15 @@ func Delete(ctx context.Context, cl *opensearchapi.Client, index, id string) err
 // DeleteWithRefresh deletes a document with refresh = true parameter; it returns [ErrDocumentNotFound] when the document does not exist and [ErrIndexNotFound] when its index does not.
 // https://opensearch.org/docs/latest/api-reference/document-apis/delete-document/#query-parameters
 func DeleteWithRefresh(ctx context.Context, cl *opensearchapi.Client, index, id string) error {
-	return deleteDoc(ctx, cl, index, id, &opensearchapi.DocumentDeleteParams{Refresh: string(RefreshTypeTrue)})
+	return deleteDoc(ctx, cl, index, id, &opensearchapi.DeleteParams{Refresh: string(RefreshTypeTrue)})
 }
 
-func deleteDoc(ctx context.Context, cl *opensearchapi.Client, index, id string, params *opensearchapi.DocumentDeleteParams) error {
-	req := opensearchapi.DocumentDeleteReq{
-		Index:      index,
-		DocumentID: id,
-	}
-
-	if params != nil {
-		req.Params = *params
-	}
-
-	resp, err := cl.Document.Delete(ctx, req)
+func deleteDoc(ctx context.Context, cl *opensearchapi.Client, index, id string, params *opensearchapi.DeleteParams) error {
+	resp, err := cl.Document.Delete(ctx, opensearchapi.DeleteReq{
+		Index:  index,
+		ID:     id,
+		Params: params,
+	})
 	if err != nil {
 		return requestError(resp.Inspect(), err)
 	}
@@ -229,9 +228,9 @@ func deleteDoc(ctx context.Context, cl *opensearchapi.Client, index, id string, 
 
 // Get gets a document; it returns [ErrDocumentNotFound] when the document does not exist and [ErrIndexNotFound] when its index does not.
 func Get[T any](ctx context.Context, cl *opensearchapi.Client, index, id string) (*T, error) {
-	sresp, err := cl.Document.Get(ctx, opensearchapi.DocumentGetReq{
-		Index:      index,
-		DocumentID: id,
+	sresp, err := cl.Document.Get(ctx, opensearchapi.GetReq{
+		Index: index,
+		ID:    id,
 	})
 	if err != nil {
 		return nil, requestError(sresp.Inspect(), err)
@@ -261,15 +260,17 @@ func Search[T any](ctx context.Context, cl *opensearchapi.Client, index string, 
 	}
 
 	osResp, err := cl.Search(ctx, &opensearchapi.SearchReq{
-		Indices: []string{index},
-		Body:    bytes.NewReader(b),
-		Params:  opensearchapi.SearchParams{},
+		Indices:    []string{index},
+		BodyReader: bytes.NewReader(b),
 	})
 	if err != nil {
 		return nil, 0, requestError(osResp.Inspect(), err)
 	}
 
-	total := osResp.Hits.Total.Value
+	total, err := totalHits(osResp.Hits.Total)
+	if err != nil {
+		return nil, 0, err
+	}
 
 	docs, err := mapDocs[T](osResp.Hits.Hits)
 	if err != nil {
@@ -288,58 +289,28 @@ func Scroll[T any](ctx context.Context, cl *opensearchapi.Client, index string, 
 	return newScroller(res, cl, scrollWindow), nil
 }
 
-// StartScroll starts new scroll that will returns results in batches of [size].
-// Scroll is stable, and will be stable for given [ScrollWindow].
-// When scroll is completed [StopScroll] to free up resources otherwise resources.
-// It returns [ErrIndexNotFound] for a missing index.
+// StartScroll starts a scroll returning batches of size, kept alive for scrollWindow after each request; free it with [StopScroll] when done.
+// It returns [ErrIndexNotFound] for a missing index; a failed start clears the scroll it opened and joins an error of that clear.
 func StartScroll[T any](ctx context.Context, cl *opensearchapi.Client, index string, expr Expr, orderBy string, size int, scrollWindow time.Duration) (*ScrollResponse[T], error) {
-	query, err := buildQuery(expr, orderBy, nil)
+	resp, openedScrollID, err := openScroll[T](ctx, cl, index, expr, orderBy, size, scrollWindow)
 	if err != nil {
+		// the caller gets no id to clear the scroll the failed start opened
+		if openedScrollID != nil {
+			if stopErr := StopScroll(ctx, cl, *openedScrollID); stopErr != nil {
+				err = errors.Join(err, stopErr)
+			}
+		}
 		return nil, err
 	}
-
-	query.Size = &size
-
-	b, err := json.Marshal(query)
-	if err != nil {
-		return nil, err
-	}
-
-	osResponse, err := cl.Search(ctx, &opensearchapi.SearchReq{
-		Indices: []string{index},
-		Body:    bytes.NewReader(b),
-		Params: opensearchapi.SearchParams{
-			Scroll: scrollWindow,
-		},
-	})
-	if err != nil {
-		return nil, requestError(osResponse.Inspect(), err)
-	}
-
-	if osResponse.ScrollID == nil {
-		return nil, ErrScrollNotDefined
-	}
-
-	total := osResponse.Hits.Total.Value
-
-	docs, err := mapDocs[T](osResponse.Hits.Hits)
-	if err != nil {
-		return nil, err
-	}
-
-	return &ScrollResponse[T]{
-		Docs:     docs,
-		Total:    total,
-		ScrollID: *osResponse.ScrollID,
-	}, nil
+	return resp, nil
 }
 
-// NextScroll returns next batch of results. New scroll id can be returned.
-// When scroll is completed [StopScroll] to free up resources otherwise resources.
+// NextScroll returns the next batch of results and the scroll id, which can change; free the scroll with [StopScroll] when done.
 func NextScroll[T any](ctx context.Context, cl *opensearchapi.Client, scrollID string, scrollWindow time.Duration) (*ScrollResponse[T], error) {
-	osResponse, err := cl.Scroll.Get(ctx, opensearchapi.ScrollGetReq{
-		ScrollID: scrollID,
-		Params: opensearchapi.ScrollGetParams{
+	osResponse, err := cl.Scroll.Get(ctx, opensearchapi.ScrollReq{
+		// a long scroll id in the path may exceed the URL length limit
+		Body: &opensearchapi.ScrollBody{ScrollID: &scrollID},
+		Params: &opensearchapi.ScrollParams{
 			Scroll: scrollWindow,
 		},
 	})
@@ -351,7 +322,10 @@ func NextScroll[T any](ctx context.Context, cl *opensearchapi.Client, scrollID s
 		return nil, ErrScrollNotDefined
 	}
 
-	total := osResponse.Hits.Total.Value
+	total, err := totalHits(osResponse.Hits.Total)
+	if err != nil {
+		return nil, err
+	}
 
 	docs, err := mapDocs[T](osResponse.Hits.Hits)
 	if err != nil {
@@ -368,8 +342,8 @@ func NextScroll[T any](ctx context.Context, cl *opensearchapi.Client, scrollID s
 
 // StopScroll frees up resources tied up to given scroll.
 func StopScroll(ctx context.Context, cl *opensearchapi.Client, scrollID string) error {
-	osResponse, err := cl.Scroll.Delete(ctx, opensearchapi.ScrollDeleteReq{
-		ScrollIDs: []string{scrollID},
+	osResponse, err := cl.Scroll.Delete(ctx, &opensearchapi.ClearScrollReq{
+		ScrollID: []string{scrollID},
 	})
 	if err != nil {
 		return requestError(osResponse.Inspect(), err)
@@ -384,6 +358,53 @@ func StopScroll(ctx context.Context, cl *opensearchapi.Client, scrollID string) 
 	}
 
 	return nil
+}
+
+// openScroll opens a scroll and reads its first batch; it returns the id of the opened scroll on an error too and does not clear it.
+func openScroll[T any](ctx context.Context, cl *opensearchapi.Client, index string, expr Expr, orderBy string, size int, scrollWindow time.Duration) (*ScrollResponse[T], *string, error) {
+	query, err := buildQuery(expr, orderBy, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	query.Size = &size
+
+	b, err := json.Marshal(query)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	osResponse, err := cl.Search(ctx, &opensearchapi.SearchReq{
+		Indices:    []string{index},
+		BodyReader: bytes.NewReader(b),
+		Params: &opensearchapi.SearchParams{
+			Scroll: scrollWindow,
+		},
+	})
+	if err != nil {
+		// a search with failed shards still opens the scroll
+		return nil, osResponse.ScrollID, requestError(osResponse.Inspect(), err)
+	}
+
+	if osResponse.ScrollID == nil {
+		return nil, nil, ErrScrollNotDefined
+	}
+
+	total, err := totalHits(osResponse.Hits.Total)
+	if err != nil {
+		return nil, osResponse.ScrollID, err
+	}
+
+	docs, err := mapDocs[T](osResponse.Hits.Hits)
+	if err != nil {
+		return nil, osResponse.ScrollID, err
+	}
+
+	return &ScrollResponse[T]{
+		Docs:     docs,
+		Total:    total,
+		ScrollID: *osResponse.ScrollID,
+	}, osResponse.ScrollID, nil
 }
 
 // requestError returns [osError] of a request OpenSearch answered with an error status and err of any other failed request, e.g. a transport or partial-failure error.
@@ -456,12 +477,32 @@ func mapDocs[T any](hits []opensearchapi.SearchHit) ([]IDedDocument[T], error) {
 			return nil, err
 		}
 		docs = append(docs, IDedDocument[T]{
-			ID:       h.ID,
+			ID:       stringValue(h.ID),
 			Document: &doc,
 		})
 	}
 
 	return docs, nil
+}
+
+// totalHits returns the hit count of a search or scroll response, 0 when the response has none.
+func totalHits(total *opensearchapi.SearchHitsMetadataTotal) (int, error) {
+	if total == nil {
+		return 0, nil
+	}
+	hits, err := total.TotalHits()
+	if err != nil {
+		return 0, serr.Wrap("reading total hits", err)
+	}
+	return int(hits.Value), nil
+}
+
+// stringValue returns the string p points to, "" for nil.
+func stringValue(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
 }
 
 func buildQuery(expr Expr, orderBy string, pag *Pagination) (*searchQuery, error) {
@@ -577,6 +618,6 @@ func WithRefresh() UpdateOption {
 // WithRetryOnConflict sets how many times the update should be retried on conflict.
 func WithRetryOnConflict(n int) UpdateOption {
 	return func(p *opensearchapi.UpdateParams) {
-		p.RetryOnConflict = &n
+		p.RetryOnConflict = n
 	}
 }

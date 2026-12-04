@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 	"github.com/mailstepcz/serr"
 )
@@ -26,12 +26,10 @@ func IndexCreate(ctx context.Context, client *opensearchapi.Client, index string
 		return serr.Wrap("marshalling index create body", err)
 	}
 
-	req := opensearchapi.IndicesCreateReq{
-		Index: index,
-		Body:  bytes.NewReader(b),
-	}
-
-	resp, err := client.Indices.Create(ctx, req)
+	resp, err := client.Indices.Create(ctx, opensearchapi.IndicesCreateReq{
+		Index:      index,
+		BodyReader: bytes.NewReader(b),
+	})
 	if err != nil {
 		return serr.Wrap("creating index", err, serr.String("index", index))
 	}
@@ -45,7 +43,7 @@ func IndexCreate(ctx context.Context, client *opensearchapi.Client, index string
 
 // IndexDelete deletes index and it's content; it returns [ErrIndexNotFound] for a missing index.
 func IndexDelete(ctx context.Context, client *opensearchapi.Client, index string) error {
-	resp, err := client.Indices.Delete(ctx, opensearchapi.IndicesDeleteReq{
+	resp, err := client.Indices.Delete(ctx, &opensearchapi.IndicesDeleteReq{
 		Indices: []string{index},
 	})
 	if err != nil {
@@ -60,7 +58,7 @@ func IndexDelete(ctx context.Context, client *opensearchapi.Client, index string
 
 // IndexExists reports whether the index exists.
 func IndexExists(ctx context.Context, client *opensearchapi.Client, index string) (bool, error) {
-	resp, err := client.Indices.Exists(ctx, opensearchapi.IndicesExistsReq{Indices: []string{index}})
+	resp, err := client.Indices.Exists(ctx, &opensearchapi.IndicesExistsReq{Indices: []string{index}})
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
 		return false, nil
 	}
