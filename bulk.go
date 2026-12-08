@@ -8,8 +8,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/opensearch-project/opensearch-go/v4"
-	"github.com/opensearch-project/opensearch-go/v4/opensearchapi"
+	"github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 	"github.com/mailstepcz/serr"
 )
@@ -63,7 +62,7 @@ type BulkOperation[T any] struct {
 // Bulk sends a bulk request with the specified ops.
 // Returns a *BulkResult with per-item outcomes for all non-success items; error is non-nil only on request-level failure.
 // A delete of a missing document succeeds and is not in [BulkResult.Items].
-func Bulk[T any](ctx context.Context, cl *opensearch.Client, docs []BulkOperation[T]) (*BulkResult, error) {
+func Bulk[T any](ctx context.Context, cl *opensearchapi.Client, docs []BulkOperation[T]) (*BulkResult, error) {
 	return bulk(ctx, cl, docs, nil)
 }
 
@@ -71,37 +70,26 @@ func Bulk[T any](ctx context.Context, cl *opensearch.Client, docs []BulkOperatio
 // Returns a *BulkResult with per-item outcomes for all non-success items; error is non-nil only on request-level failure.
 // A delete of a missing document succeeds and is not in [BulkResult.Items].
 // https://opensearch.org/docs/latest/api-reference/document-apis/bulk/#query-parameters
-func BulkWithRefresh[T any](ctx context.Context, cl *opensearch.Client, docs []BulkOperation[T]) (*BulkResult, error) {
+func BulkWithRefresh[T any](ctx context.Context, cl *opensearchapi.Client, docs []BulkOperation[T]) (*BulkResult, error) {
 	return bulk(ctx, cl, docs, &opensearchapi.BulkParams{Refresh: string(RefreshTypeTrue)})
 }
 
-func bulk[T any](ctx context.Context, cl *opensearch.Client, ops []BulkOperation[T], params *opensearchapi.BulkParams) (*BulkResult, error) {
+func bulk[T any](ctx context.Context, cl *opensearchapi.Client, ops []BulkOperation[T], params *opensearchapi.BulkParams) (*BulkResult, error) {
 	var buf bytes.Buffer
 	if err := buildBulkBody(ops, &buf); err != nil {
 		return nil, err
 	}
 
-	req := opensearchapi.BulkReq{
-		Body: &buf,
+	resp, err := cl.Bulk(ctx, opensearchapi.BulkReq{
+		Body:   &buf,
+		Params: params,
+	})
+	// read from the response, the client's partial-failure error mask may hide the item failures
+	if partial := resp.BulkItemFailures(); partial != nil {
+		return buildBulkResult(partial), nil
 	}
-
-	if params != nil {
-		req.Params = *params
-	}
-
-	// wrapping the client per call is cheap (no I/O); scoped to Bulk so Index/Update/Delete/Search
-	// keep using the raw client and their existing error handling untouched
-	apiClient := opensearchapi.NewFromClientWithErrors(cl)
-	resp, err := apiClient.Bulk(ctx, req)
 	if err != nil {
-		if partial, ok := errors.AsType[*opensearchapi.PartialBulkError](err); ok {
-			return buildBulkResult(partial), nil
-		}
-
-		if insp := resp.Inspect(); insp.Response != nil && insp.Response.IsError() {
-			return nil, osError(insp.Response)
-		}
-		return nil, err
+		return nil, requestError(resp.Inspect(), err)
 	}
 
 	return &BulkResult{}, nil
@@ -112,7 +100,7 @@ func buildBulkResult(partial *opensearchapi.PartialBulkError) *BulkResult {
 	for _, item := range partial.FailedItems {
 		var errType, reason string
 		if item.Error != nil {
-			errType, reason = item.Error.Type, item.Error.Reason
+			errType, reason = item.Error.Type, stringValue(item.Error.Reason)
 		}
 
 		sentinel := ErrBulkItemError
@@ -126,7 +114,7 @@ func buildBulkResult(partial *opensearchapi.PartialBulkError) *BulkResult {
 		}
 
 		result.Items = append(result.Items, BulkItemResult{
-			ID: item.ID,
+			ID: stringValue(item.ID),
 			Error: serr.Wrap("bulk item failed", sentinel,
 				serr.String("index", item.Index),
 				serr.String("errorType", errType),

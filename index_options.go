@@ -1,6 +1,6 @@
 package search
 
-import "github.com/opensearch-project/opensearch-go/v4/opensearchapi"
+import "github.com/opensearch-project/opensearch-go/v5/opensearchapi"
 
 type IndexParam func(params *opensearchapi.IndexParams)
 
@@ -21,7 +21,7 @@ func WithIndexParamRefresh(refreshType RefreshType) IndexParam {
 // WithIndexParamVersionType allows to set version type of index params.
 func WithIndexParamVersionType(versionType VersionType) IndexParam {
 	return func(params *opensearchapi.IndexParams) {
-		params.VersionType = string(versionType)
+		params.VersionType = opensearchapi.VersionType(versionType)
 	}
 }
 
